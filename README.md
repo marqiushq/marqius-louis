@@ -10,6 +10,8 @@ marqius-louis yourself.
 
 ## Get it
 
+marqius fetches this by itself the first time braille is used on Linux; you only need this page to fetch it by hand.
+
 1. Download the archive for your machine from this repository's Releases.
 2. Unpack it beside the marqius program, or into `~/.marqius/braille/`:
 
