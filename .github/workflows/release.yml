@@ -1,0 +1,83 @@
+# Builds marqius-louis for Linux (x86-64 and ARM64) as one static program with liblouis inside,
+# in Alpine, attests where each archive came from, and on a tag publishes them as a release.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build in Alpine, one static program
+        run: docker run --rm -v "$PWD:/w" -w /w alpine:3.22 sh -c 'apk add --no-cache build-base curl tar >/dev/null && ./build.sh'
+      - name: Try it
+        run: |
+          dist/marqius-louis --version
+          dist/marqius-louis --notices | head -3
+          # (a sentence in contracted braille, through the pipe as marqius sends it)
+          python3 - <<'PY'
+          import struct, subprocess
+          p = subprocess.Popen(["dist/marqius-louis"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+          def s(b): return struct.pack("<I", len(b)) + b
+          text = "Hello, World! 1999."
+          req = b"T" + s(b"en-ueb-g2.ctb") + struct.pack("<II", 4 | 64, len(text)) + b"".join(struct.pack("<I", ord(c)) for c in text) + b"\0\0" * len(text)
+          p.stdin.write(req); p.stdin.flush()
+          status, m = struct.unpack("<II", p.stdout.read(8))
+          cells = struct.unpack(f"<{m}I", p.stdout.read(4 * m))
+          got = "".join(chr(c) for c in cells)
+          print(got)
+          assert status == 0 and got == "⠠⠓⠑⠇⠇⠕⠂⠀⠠⠸⠺⠖⠀⠼⠁⠊⠊⠊⠲", got
+          PY
+      - name: Pack
+        run: |
+          v=dev; [ "$GITHUB_REF_TYPE" = tag ] && v=${GITHUB_REF_NAME#v}
+          name=marqius-louis-$v-linux-${{ matrix.arch }}
+          mkdir "$name" && cp -R dist/. "$name/" && tar -czf "$name.tar.gz" "$name"
+          echo "PACK=$name.tar.gz" >> "$GITHUB_ENV"
+      - uses: actions/attest-build-provenance@v2
+        if: github.event_name != 'pull_request'
+        with:
+          subject-path: ${{ env.PACK }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PACK }}
+          path: ${{ env.PACK }}
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" *.tar.gz SHA256SUMS -R "$GITHUB_REPOSITORY"
+          --title "marqius-louis ${GITHUB_REF_NAME#v}"
+          --notes "marqius-louis ${GITHUB_REF_NAME#v} with liblouis 3.40.0, for Linux x86-64 and ARM64: one static program, its braille tables beside it. Verify an archive: gh attestation verify <archive> -R $GITHUB_REPOSITORY"
